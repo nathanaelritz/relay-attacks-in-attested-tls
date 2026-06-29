@@ -51,18 +51,16 @@ We consider TLS Server as RATS Attester.
 
 ## Main results
 
-- All analyzed binding mechanisms and the corresponding implementations of intra-handshake attestation are vulnerable to relay attacks.
+- All analyzed binding mechanisms and the corresponding implementations of intra-handshake attestation without available session material are vulnerable to relay attacks.
 - Early exporter helps achieve level 1 binding.
 - Our proposed mechanism helps achieve level 2 binding.
-- It may not be possible to achieve level 3 in intra-handshake attestation alone.
-- This suggests that more recent proposals [draft-fossati-seat-early-attestation](https://datatracker.ietf.org/doc/draft-fossati-seat-early-attestation/) and [draft-ritz-seat-facts](https://datatracker.ietf.org/doc/draft-ritz-seat-facts/) add unnecessary complexity of intra-handshake attestation without adding any security benefit.
+- Level 3 binding in intra-handshake attestation relies entirely on standard cryptographic assumptions (SCA) alone
 
-| Property                   	        | Mechanism #1,2,4,6 | Mechanism #3,5,7 | Proposed mechanism |
-| :--                		              | :--    | :--   | :--   |
-| G1 : Correlation of Evidence to gxy | ❌     | ✅    | ✅    |
-| G2 : Correlation of Evidence to kch | ❌     | ❌    | ✅    |
-| G3 : Correlation of Evidence to kc  | ❌     | ❌    | ❌    |
-
+| Property                            | Mechanism #1,2,4,6 | Mechanism #3,5,7 | Proposed mechanism |
+| :--                                 | :--    | :--              | :--               |
+| G1 : Correlation of Evidence to gxy | ❌     | ✅                | ✅                |
+| G2 : Correlation of Evidence to kch | ❌     | ✅ (Requires SCA) | ✅                |
+| G3 : Correlation of Evidence to kc  | ❌     | ✅ (Requires SCA) | ✅ (Requires SCA) |
 
 <!---
 #❓
