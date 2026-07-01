@@ -367,6 +367,13 @@ event ClientStateEv(bitstring,bitstring).  (* quote,gxy *)
 event ClientStateEvKch(bitstring,ae_key).  (* quote,kch *)
 event ClientStateEvKc(bitstring,ae_key).  (* quote,kc *)
 
+(* SCA: duplicates of the above, with the client's own session nonces (cr,sr) bound into
+   the event, so a conditioned query can tie its weak-crypto escape clause to the actual
+   session being checked instead of a free/unconstrained variable. Originals above are
+   untouched so both can be queried side by side. *)
+event ClientStateEvChV2(bitstring,ae_key,random,random).  (* quote,kch,cr,sr *)
+event ClientStateEvCV2(bitstring,ae_key,random,random).  (* quote,kc,cr,sr *)
+
 
 event ServerChoosesHash(random,random,hash_alg).
 event ServerChoosesKEX(random,random,kex_alg).
@@ -442,6 +449,10 @@ event ServerStateEv(bitstring,bitstring).  (* quote,gxy *)
 event ServerStateEvKch(bitstring,ae_key).  (* quote,kch *)
 event ServerStateEvKc(bitstring,ae_key).  (* quote,kc *)
 
+(* SCA: duplicates carrying the server's own session nonces (cr,sr). See note above ClientStateEvChV2. *)
+event ServerStateEvChV2(bitstring,ae_key,random,random).  (* quote,kch,cr,sr *)
+event ServerStateEvCV2(bitstring,ae_key,random,random).  (* quote,kc,cr,sr *)
+
 event ServerID(identity,bitstring).  (* Server's ID and session key gxy *)
 event ClientID(identity,bitstring).  (* Client's view of the Server's ID and session key gxy *)
 (**********************************************************************)
@@ -465,6 +476,7 @@ fun b2s(bitstring): sym_enc_key [data].
 
 free mesg:bitstring [private].
 
+(*
 (**********************************************************************)
 (* Sanity Checks (Reachability props): should all be false (confirms event is reachable) *)
 (**********************************************************************)
@@ -578,64 +590,141 @@ query ev:bitstring,kc:ae_key;
       event(ClientStateEvKc(ev,kc)) &&
       event(ServerStateEvKc(ev,kc))
 .
+*)
+
 
 (**********************************************************************)
-(* Binding *)
-(*
-Goal G1: Binding Evidence to TLS session: Evidence should not be usable in
-  other TLS sessions, even if they are between the same endpoints.
-  (Not binding to endpoints because multiple sessions of endpoints are possible)
-3 levels of binding to TLS session: 
-  L1. gxy (gx,gy)
-  L2. kch (up to ServerHello)
-  L3. kc (up to ServerFinished): may include ID_S in Certificate message
-  L1 <= L2 <= L3
-Formalization: Same evidence is not accepted by two different TLS sessions.
-  TLS session identified by gxy. Trace should not contain:
-  Client(ev1,gxy1); Server(ev1,gxy2);
-  (* Informal: If they see the same evidence, they should be in the same session *)
-Parameters: Quote instead of dev_state
-  ds = ev, gxy
-  server identity not a part of the query because that is covered by G-C2
-Events: 
-  ServerStateEv after verifying CFin.
-  Rationale: Both endpoints have accepted the connection with the same evidence. 
-Result: true for Binder #3,5,7; and false otherwise
-*)
-query ev:bitstring,gxy1:bitstring,gxy2:bitstring,
- pubEK:pubkey,dev_state:bitstring,quote:bitstring,
-      cr:random, sr:random, cr':random, sr':random,
-      ID:identity,pubLTK:pubkey,pubAK:pubkey,
-      psk:preSharedKey, e:element,
-      offer:params, mode:params, ID_S:identity,
-      kc:ae_key,ks:ae_key,ems:bitstring,rms:bitstring;
-      event(ClientStateEv(ev,gxy1)) &&
-      event(ServerStateEv(ev,gxy2)) ==>
-      (gxy1 = gxy2)
-.
+(* Minimal Cut Analysis for G3 Binder                                 *)
+(* Systematic ladder to isolate the root cause of correlation failure *)
+(**********************************************************************)
+
+(* Rung 0 - Bare (Baseline, expected to evaluate to false) *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2).
 
 
-(*
-Goal G2: Binding to client_write_key (kch) derived from handshake traffic secret (htsc) 
-Rationale: It has log_SH in addition to gxy
-Result: false for all except our proposed
-*)
-query ev:bitstring,kch1:ae_key,kch2:ae_key;
-      event(ClientStateEvKch(ev,kch1)) &&
-      event(ServerStateEvKch(ev,kch2)) ==>
-      (kch1 = kch2)
-.
+(**********************************************************************)
+(* Rung 1 - Single-atom isolation (Tests exactly one assumption alone) *)
 
-(* 
-Goal G3: w.r.t. client_write_key (kc) for application data derived from client_application_traffic_secret_0 (atsc) 
-Rationale: It has transcript hash up to log_SF (vs. log_SH in above property).
-Result: false
-*)
-query ev:bitstring,kc1:ae_key,kc2:ae_key;
-      event(ClientStateEvKc(ev,kc1)) &&
-      event(ServerStateEvKc(ev,kc2)) ==>
-      (kc1 = kc2)
-.
+(* 1a: Server KEX alone *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2) || 
+  event(ServerChoosesKEX(cr_s,sr_s,DHE_13(WeakDH,badEl))).
+
+(* 1b: Server Hash alone *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2) || 
+  event(ServerChoosesHash(cr_s,sr_s,WeakHash)).
+
+(* 1c: Client KEX alone *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2) || 
+  event(ServerChoosesKEX(cr_c,sr_c,DHE_13(WeakDH,badEl))).
+
+(* 1d: Client Hash alone *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2) || 
+  event(ServerChoosesHash(cr_c,sr_c,WeakHash)).
+
+(* 1e: Bad Element alone *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2) || 
+  event(SentBadElement).
+
+
+(**********************************************************************)
+(* Rung 2 - Pairwise Combinations (Pairs of two atoms)                *)
+
+(* 2a: Server KEX + Server Hash (Predicted to matter based on witness trace) *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2) || 
+  event(ServerChoosesKEX(cr_s,sr_s,DHE_13(WeakDH,badEl))) || 
+  event(ServerChoosesHash(cr_s,sr_s,WeakHash)).
+
+(* 2b: Client KEX + Client Hash *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2) || 
+  event(ServerChoosesKEX(cr_c,sr_c,DHE_13(WeakDH,badEl))) || 
+  event(ServerChoosesHash(cr_c,sr_c,WeakHash)).
+
+(* 2c: Server KEX + Client Hash (Cross) *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2) || 
+  event(ServerChoosesKEX(cr_s,sr_s,DHE_13(WeakDH,badEl))) || 
+  event(ServerChoosesHash(cr_c,sr_c,WeakHash)).
+
+(* 2d: Client KEX + Server Hash (Cross) *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2) || 
+  event(ServerChoosesKEX(cr_c,sr_c,DHE_13(WeakDH,badEl))) || 
+  event(ServerChoosesHash(cr_s,sr_s,WeakHash)).
+
+(* 2e: Server KEX + Bad Element *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2) || 
+  event(ServerChoosesKEX(cr_s,sr_s,DHE_13(WeakDH,badEl))) || 
+  event(SentBadElement).
+
+(* 2f: Server Hash + Bad Element *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2) || 
+  event(ServerChoosesHash(cr_s,sr_s,WeakHash)) || 
+  event(SentBadElement).
+
+
+(**********************************************************************)
+(* Rung 3 - Triples                                                   *)
+
+(* 3a: Server KEX + Server Hash + Bad Element (Server-side only) *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2) || 
+  event(ServerChoosesKEX(cr_s,sr_s,DHE_13(WeakDH,badEl))) || 
+  event(ServerChoosesHash(cr_s,sr_s,WeakHash)) || 
+  event(SentBadElement).
+
+
+(**********************************************************************)
+(* Rung 4 - Full Set (Ceiling, expected to evaluate to true)          *)
+
+(* 4a: Full set from V2 query *)
+query ev:bitstring, kc1:ae_key, kc2:ae_key, cr_c:random, sr_c:random, cr_s:random, sr_s:random, badEl:element;
+  event(ClientStateEvCV2(ev,kc1,cr_c,sr_c)) &&
+  event(ServerStateEvCV2(ev,kc2,cr_s,sr_s)) ==>
+  (kc1 = kc2) || 
+  event(ServerChoosesKEX(cr_s,sr_s,DHE_13(WeakDH,badEl))) || 
+  event(ServerChoosesHash(cr_s,sr_s,WeakHash)) || 
+  event(ServerChoosesKEX(cr_c,sr_c,DHE_13(WeakDH,badEl))) || 
+  event(ServerChoosesHash(cr_c,sr_c,WeakHash)) || 
+  event(SentBadElement).
+
+
+
 
 (********************************************************)
 (* Client *)
@@ -722,6 +811,8 @@ let Client(ID_C:identity,ID_S:identity,pubAK:pubkey,pubCA:pubkey) =
     event ClientStateEvKc(quote,kc);    
     event ClientStateEvKch(quote,kch);
     event ClientStateEv(quote,gxy);
+    event ClientStateEvCV2(quote,kc,cr,sr);
+    event ClientStateEvChV2(quote,kch,cr,sr);
     event ClientFinished(pubEK,psk,cr,sr,offer,mode,kc,ks,ems,rms);
     (* insert clientSession(cr,sr,psk,offer,mode,kc,ks,ems,rms);  kc and ks are passed to appData via this table *)
     out(io,FIN(m2))  (* send ClientFinished message *)
@@ -821,6 +912,8 @@ let Server(ID_S:identity, privLTK: privkey, privAK: privkey, privEK: privkey,ID_
   event ServerStateEvKc(quote,kc);
   event ServerStateEvKch(quote,kch);
   event ServerStateEv(quote,gxy);
+  event ServerStateEvCV2(quote,kc,cr,sr);
+  event ServerStateEvChV2(quote,kch,cr,sr);
   event ServerFinished(cr,sr,psk,pubLTK,offer,mode,kc,ks,ems,rms);
   event ServerComp(ID_S,pubLTK,psk,offer,mode,kc,ks,ems,cr,sr,pubEK,dev_status1)
   (* insert serverSession(cr,sr,psk,offer,mode,kc,ks,ems,rms);  kc and ks are passed to appData via this table *)
